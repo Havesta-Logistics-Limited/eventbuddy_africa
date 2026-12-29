@@ -47,6 +47,7 @@ import { fetchAllRows } from "./fetch-all-rows";
 import { commissionFor, type ReferralTally } from "./referrals";
 import { dequeue, enqueue, queueSnapshot } from "./offline-queue";
 import { requestBackgroundSync } from "./sw-register";
+import { clearRoster } from "./offline-checkin";
 
 const SESSION_KEY = "eventpal:session:v1";
 
@@ -2513,6 +2514,8 @@ export async function forceLogoutRep(id: string): Promise<void> {
 
 export async function logout(): Promise<void> {
   hydrateSession();
+  // the offline guest list holds names: don't leave it on a shared door phone
+  if (sessionCache?.role === "staff") clearRoster(sessionCache.id);
   if (sessionCache?.role === "admin" && supabaseConfigured()) {
     const supabase = createSupabaseBrowserClient();
     await supabase.auth.signOut();

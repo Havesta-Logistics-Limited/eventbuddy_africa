@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, Clock3, Lock, ScanLine, Users, CalendarClock, X, UserPlus } from "lucide-react";
+import { AlertCircle, CheckCircle2, Clock3, Lock, ScanLine, Users, CalendarClock, X, UserPlus, Wifi, WifiOff, RefreshCw, UploadCloud } from "lucide-react";
 import { Shell } from "@/components/shell";
 import { useRequireRole } from "@/lib/auth";
 import { useEvents } from "@/lib/store";
@@ -12,6 +12,7 @@ import { FastScanStage, type ScanFlash, TicketTag } from "@/components/fast-scan
 import { KioskRegister } from "@/components/kiosk-register";
 import { playScanFeedback, unlockScanAudio } from "@/lib/scan-feedback";
 import { AuthLoading } from "@/components/auth-loading";
+import { useOfflineCheckin } from "@/hooks/useOfflineCheckin";
 
 const STAFF_ONLY: Role[] = ["staff"];
 
@@ -45,6 +46,8 @@ export default function CheckinPage() {
     flashTimerRef.current = setTimeout(() => setFlash(null), 2600);
   }
   const submittingRef = useRef(false);
+  const offline = useOfflineCheckin(session?.id);
+  const [modeError, setModeError] = useState<string | null>(null);
   const [, forceTick] = useState(0); // re-render so the locked screen unlocks itself, no manual refresh
 
   const events = useEvents();
@@ -118,19 +121,59 @@ export default function CheckinPage() {
     });
   }
 
+  // Offline: the ticket is checked against the guest list saved on this device
+  // and the check-in waits on the device until there's signal.
+  async function checkInFromSavedList(code: string, allowEarly: boolean): Promise<void> {
+    const ref = code.trim().toUpperCase();
+    const roster = offline.roster;
+    if (roster) {
+      const g = getCaptureGate(roster.window, roster.timezone, roster.captureOverride);
+      if (!g.open && g.reason !== "not_started") {
+        announce({ kind: "error", message: g.reason === "manually_closed" ? "Check-in for this event was closed by the organizer." : "Check-in for this event has ended." });
+        return;
+      }
+      if (!g.open && !(allowEarly || skipEarlyAskRef.current)) {
+        const guest = roster.guests.find((x) => x.r === ref);
+        if (guest && guest.s === "registered") {
+          setReferenceId("");
+          await askEarly(ref, guest.n, g.opensAt.toISOString(), guest.t);
+          return;
+        }
+      }
+    }
+    const out = offline.checkIn(ref);
+    if (out.kind === "success") {
+      announce({ kind: "success", name: out.name, ticket: out.ticket, message: "Checked in offline · uploads when you're back online" });
+      setSessionCount((c) => c + 1);
+      setReferenceId("");
+    } else if (out.kind === "already") {
+      announce({ kind: "already", name: out.name, ticket: out.ticket, message: out.at ? `Already checked in at ${new Date(out.at).toLocaleTimeString()}` : "Already checked in" });
+      setReferenceId("");
+    } else {
+      announce({ kind: "error", name: out.name, ticket: out.ticket, message: out.message });
+    }
+  }
+
   async function checkIn(code: string, allowEarly = false): Promise<void> {
     if (!session || submittingRef.current || !code.trim()) return;
+    if (offline.mode === "offline") {
+      await checkInFromSavedList(code, allowEarly);
+      return;
+    }
     submittingRef.current = true;
     setSubmitting(true);
     setResult(null);
     let early: { name: string; opensAt: string; ticket?: string | null } | null = null;
+    let unreachable = false;
     try {
       const res = await fetch("/api/checkin", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ staffId: session.id, referenceId: code.trim(), allowEarly: allowEarly || skipEarlyAskRef.current }),
       });
-      const json = await res.json();
+      // not our JSON (a gateway or host error page): treat it like no signal
+      const json = await res.json().catch(() => null);
+      if (!json) throw new Error("unreachable");
       if (json.early) {
         // handled after the request settles (below), so the prompt can wait for staff
         early = { name: json.registration.fullName, opensAt: json.opensAt, ticket: json.registration.ticketType };
@@ -150,10 +193,16 @@ export default function CheckinPage() {
       // keep a mistyped code in the box so it can be corrected
       if (res.ok) setReferenceId("");
     } catch {
-      announce({ kind: "error", message: "Couldn't reach the server. Check your connection and try again." });
+      // no signal: carry on from the saved guest list if this device has one
+      if (offline.fallBackToOffline()) unreachable = true;
+      else announce({ kind: "error", message: "Couldn't reach the server, and there's no guest list saved on this device for offline check-in. Check your connection and try again." });
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
+    }
+    if (unreachable) {
+      await checkInFromSavedList(code, allowEarly);
+      return;
     }
     if (early) {
       setReferenceId("");
@@ -258,6 +307,14 @@ export default function CheckinPage() {
           </div>
         )}
 
+        <ConnectionPanel
+          offline={offline}
+          error={modeError}
+          onChoose={async (m) => {
+            setModeError(await offline.chooseMode(m));
+          }}
+        />
+
         <div className="eb-seg mb-4" role="tablist" aria-label="Kiosk mode">
           <button type="button" role="tab" aria-selected={mode === "scan"} aria-pressed={mode === "scan"} onClick={() => setMode("scan")}>
             <ScanLine size={15} aria-hidden="true" /> Scan tickets
@@ -270,6 +327,10 @@ export default function CheckinPage() {
         {mode === "scan" ? (
           <div className="mb-4">
             <FastScanStage onScan={checkIn} flash={flash} />
+          </div>
+        ) : offline.mode === "offline" ? (
+          <div className="eb-card p-5 mb-4 max-w-2xl text-muted">
+            Registering walk-ups needs a connection: their ticket is created on the server. Switch to Online to register someone.
           </div>
         ) : (
           <div className="mb-4">
@@ -353,5 +414,96 @@ export default function CheckinPage() {
         )}
       </div>
     </Shell>
+  );
+}
+
+function clock(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+/** Online / Offline switch, what the device has saved, and anything from an
+ *  offline upload that staff should look at. */
+function ConnectionPanel({
+  offline,
+  error,
+  onChoose,
+}: {
+  offline: ReturnType<typeof useOfflineCheckin>;
+  error: string | null;
+  onChoose: (m: "online" | "offline") => void;
+}) {
+  const { mode, auto, roster, downloading, rosterError, queued, problems, lastUpload } = offline;
+  const guests = roster ? `${roster.guests.length.toLocaleString()} ${roster.guests.length === 1 ? "guest" : "guests"}` : "";
+  const waiting = queued > 0 ? `${queued} ${queued === 1 ? "check-in is" : "check-ins are"} waiting to upload.` : "";
+
+  let status: React.ReactNode;
+  if (mode === "offline") {
+    status = (
+      <>
+        {auto ? "Connection lost, so this kiosk switched to offline. It switches back by itself when the connection returns. " : "Offline: "}
+        Checking tickets against the guest list saved at {roster ? clock(roster.fetchedAt) : "—"} ({guests}). {waiting}
+      </>
+    );
+  } else if (downloading && !roster) {
+    status = "Saving the guest list on this device for offline check-in…";
+  } else if (roster) {
+    status = (
+      <>
+        Guest list saved for offline: {guests}, updated {clock(roster.fetchedAt)}.{" "}
+        {queued > 0 ? `Uploading ${queued} offline ${queued === 1 ? "check-in" : "check-ins"}…` : lastUpload ? `Uploaded ${lastUpload.count} offline ${lastUpload.count === 1 ? "check-in" : "check-ins"} at ${clock(lastUpload.at)}.` : ""}
+      </>
+    );
+  } else {
+    status = rosterError ?? "No guest list saved on this device yet.";
+  }
+
+  return (
+    <div className="eb-conn mb-4" data-mode={mode}>
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="eb-seg" role="group" aria-label="Check-in connection">
+          <button type="button" aria-pressed={mode === "online"} onClick={() => onChoose("online")}>
+            <Wifi size={15} aria-hidden="true" /> Online
+          </button>
+          <button type="button" aria-pressed={mode === "offline"} disabled={downloading && !roster} onClick={() => onChoose("offline")}>
+            <WifiOff size={15} aria-hidden="true" /> Offline
+          </button>
+        </div>
+        {mode === "online" && (
+          <button type="button" className="eb-conn-action" onClick={() => void offline.refreshRoster()} disabled={downloading}>
+            <RefreshCw size={14} aria-hidden="true" className={downloading ? "animate-spin" : undefined} /> {downloading ? "Updating…" : "Update guest list"}
+          </button>
+        )}
+        {mode === "online" && queued > 0 && (
+          <button type="button" className="eb-conn-action" onClick={() => void offline.uploadNow()}>
+            <UploadCloud size={14} aria-hidden="true" /> Upload now
+          </button>
+        )}
+      </div>
+      <p className="eb-conn-status" aria-live="polite">{status}</p>
+      {error && <p className="eb-conn-error" role="alert">{error}</p>}
+
+      {problems.length > 0 && (
+        <div className="eb-conn-problems" role="alert">
+          <div className="flex items-start justify-between gap-3">
+            <p className="font-semibold">
+              {problems.length} offline {problems.length === 1 ? "check-in needs" : "check-ins need"} a look
+            </p>
+            <button type="button" className="eb-early-note-close" aria-label="Dismiss" onClick={offline.dismissProblems}>
+              <X size={16} />
+            </button>
+          </div>
+          <ul className="mt-2 space-y-1.5">
+            {problems.map((p, i) => (
+              <li key={`${p.referenceId}-${i}`} className="text-sm">
+                <b>{p.fullName || p.referenceId}</b> <span className="opacity-70">({p.referenceId})</span>:{" "}
+                {p.outcome === "duplicate"
+                  ? `ticket used twice, already checked in by another device${p.checkedInAt ? ` at ${clock(p.checkedInAt)}` : ""}.`
+                  : p.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
   );
 }

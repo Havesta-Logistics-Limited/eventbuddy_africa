@@ -2989,6 +2989,46 @@ aside.eb-shell--platform { --glow-a: 167, 139, 250; --glow-b: 109, 40, 217; }
   box-shadow: inset 0 0 0 1px rgb(251 191 36 / 0.45), 0 10px 30px -18px rgb(251 191 36 / 0.6);
 }
 .eb-early-note svg { color: #fbbf24; }
+/* kiosk Online / Offline check-in switch */
+.eb-conn {
+  border-radius: 16px;
+  padding: 12px 14px;
+  background: #ffffff06;
+  box-shadow: inset 0 0 0 1px #ffffff1c;
+}
+.eb-conn[data-mode="offline"] {
+  background: linear-gradient(180deg, rgb(251 191 36 / 0.12), rgb(251 191 36 / 0.05));
+  box-shadow: inset 0 0 0 1px rgb(251 191 36 / 0.45);
+}
+.eb-conn[data-mode="offline"] .eb-seg button[aria-pressed="true"] { color: #fde68a; background: rgb(251 191 36 / 0.16); box-shadow: inset 0 0 0 1px rgb(251 191 36 / 0.6); }
+.eb-conn .eb-seg button:disabled { opacity: 0.5; cursor: not-allowed; }
+.eb-conn-status { margin-top: 8px; font-size: 13.5px; color: var(--color-muted); }
+.eb-conn[data-mode="offline"] .eb-conn-status { color: #fde68a; }
+.eb-conn-error { margin-top: 6px; font-size: 13.5px; color: #fca5a5; }
+.eb-conn-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 14px;
+  border-radius: 9999px;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--color-fg);
+  box-shadow: inset 0 0 0 1px #ffffff33;
+  transition: background-color 160ms ease;
+}
+.eb-conn-action:hover { background: #ffffff0f; }
+.eb-conn-action:disabled { opacity: 0.6; cursor: default; }
+.eb-conn-action:focus-visible { outline: 2px solid #ff8af5; outline-offset: 2px; }
+.eb-conn-problems {
+  margin-top: 12px;
+  border-radius: 12px;
+  padding: 10px 12px;
+  color: #fecaca;
+  background: rgb(239 68 68 / 0.12);
+  box-shadow: inset 0 0 0 1px rgb(239 68 68 / 0.45);
+}
 .eb-early-note p.font-semibold { color: #fef3c7; }
 .eb-early-note input[type="checkbox"] { accent-color: #fbbf24; }
 .eb-early-note-close { display: grid; width: 32px; height: 32px; flex-shrink: 0; place-items: center; margin: -4px -6px 0 0; border-radius: 999px; color: #fde68a; transition: background 160ms ease; }

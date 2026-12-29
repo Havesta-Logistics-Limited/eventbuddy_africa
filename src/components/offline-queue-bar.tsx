@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { usePathname } from "next/navigation";
 import { CloudOff, RefreshCw, Check } from "lucide-react";
 import { useLeadSync, usePendingLeadCount } from "@/hooks/useLeadSync";
 
@@ -25,6 +26,7 @@ export function OfflineQueueBar() {
   const { sync, syncing } = useLeadSync();   // also drives the app-wide sync loop
   const pending = usePendingLeadCount();
   const [justSent, setJustSent] = useState(0);
+  const pathname = usePathname();
 
   // Subscribed rather than mirrored into state: connectivity is an external
   // system, and reading it in an effect just causes a second render.
@@ -41,6 +43,8 @@ export function OfflineQueueBar() {
   if (pending === 0 && online && justSent === 0) return null;
 
   const offlineOnly = pending === 0 && !online;
+  // the kiosk shows its own Online / Offline panel, and this pill would sit over its Check in button
+  if (offlineOnly && pathname === "/checkin") return null;
 
   return (
     <div
